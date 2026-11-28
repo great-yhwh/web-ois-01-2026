@@ -1,4 +1,4 @@
-from pydantic import AwareDatetime, BaseModel, Field, model_validator, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 class Club(BaseModel):
@@ -18,6 +18,7 @@ class Room(BaseModel):
 
 
 class EventBase(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     title: str = Field(min_length=3, max_length=200, examples=["Как устроен поиск Яндекса"])
     description: str = Field(default="", max_length=5000)
     club_id: int = Field(examples=[1])
@@ -49,6 +50,7 @@ class EventUpdate(BaseModel):
 
 class EventRead(EventBase):
     id: int
+    free_seats: int
 
 
 class EventPage(BaseModel):

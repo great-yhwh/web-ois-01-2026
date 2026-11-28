@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import SessionDep, violated_constraint
-from app.models import Club, Event, Room
+from app.models import Club, Event, Registration, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
@@ -154,4 +154,34 @@ def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
 )
 def delete_event(event_id: int, session: SessionDep):
     session.delete(get_event_or_404(session, event_id))
+    session.commit()
+
+
+@router.delete(
+    "/{event_id}/registrations/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Отменить запись на мероприятие",
+)
+def cancel_registration(event_id: int, user_id: int, session: SessionDep):
+    event = get_event_or_404(session, event_id)
+
+    # поиск активной записи
+    reg = session.scalars(
+        select(Registration).where(
+            Registration.event_id == event_id,
+            Registration.user_id == user_id,
+            Registration.status == "active",
+            )
+    ).first()
+    if reg is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена")
+
+    # отменить запись можно до начала мероприятия
+    now = datetime.now(timezone.utc)
+    if event.starts_at <= now:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Нельзя отменить запись: мероприятие уже началось"
+        )
+
+    reg.status = "cancelled"
     session.commit()
