@@ -65,3 +65,27 @@ CREATE TABLE registrations (
 
 CREATE UNIQUE INDEX registrations_one_active on registrations (event_id, user_id)
     WHERE status = 'active';
+
+CREATE TABLE tags (
+                      id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                      name            text NOT NULL UNIQUE
+);
+
+CREATE TABLE event_tags (
+                            event_id        bigint NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+                            tag_id          bigint NOT NULL REFERENCES tags (id) ON DELETE CASCADE,
+                            PRIMARY KEY (event_id, tag_id)
+);
+
+-- Часть 3: Отзывы
+CREATE TABLE reviews (
+                         id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                         event_id        bigint NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+                         user_id         bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                         rating          integer NOT NULL,
+                         text            text NOT NULL DEFAULT '',
+                         created_at      timestamptz NOT NULL DEFAULT now(),
+
+                         CONSTRAINT reviews_rating_range CHECK (rating BETWEEN 1 AND 5),
+                         CONSTRAINT reviews_event_user_unique UNIQUE (event_id, user_id)
+);
