@@ -1,13 +1,14 @@
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, status, HTTPException, Response, Request
 from sqlalchemy import select, func, delete
 from sqlalchemy.exc import IntegrityError
 
 from app.auth import CurrentUser
-from app.schemas import ErrorResponse, UserRead, RegisterRequest, LoginRequest
+from app.schemas import ErrorResponse, UserRead, RegisterRequest, LoginRequest, PasswordChangeRequest
 from app.db import SessionDep, violated_constraint
-from app.models import User, AuthSession
+from app.models import User, AuthSession, LoginAttempt
 from app.security import (
     hash_password,
     verify_password,
@@ -19,6 +20,11 @@ from app.security import (
 router = APIRouter(prefix="/api/auth", tags=["Вход"])
 
 UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Не выполнен вход"}}
+RATE_LIMITED = {429: {"model": ErrorResponse, "description": "Слишком много попыток входа"}}
+
+LOGIN_ATTEMPT_WINDOW = timedelta(minutes=15)
+MAX_LOGIN_ATTEMPTS = 5
+
 
 @router.post(
     "/resister",
@@ -47,16 +53,44 @@ def register(payload: RegisterRequest, session: SessionDep):
     "/login",
     response_model=UserRead,
     status_code=status.HTTP_201_CREATED,
-    responses={401: {"model": ErrorResponse, "description": "Неверный логин или пароль"}},
+    responses={401: {"model": ErrorResponse, "description": "Неверный логин или пароль"},
+        **RATE_LIMITED,
+    },
     summary="Вход",
 )
 def login(payload: LoginRequest, response: Response, session: SessionDep):
-    user = session.scalars(
-        select(User).where(func.lower(User.email) == payload.email.strip().lower())
-    ).first()
-    if not verify_password(user.password_hash if user else None, payload.password):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный email или пароль")
-    if not user.is_active:
+    email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    window_start = now - LOGIN_ATTEMPT_WINDOW
+
+    attempts_count = session.scalar(
+        select(func.count())
+        .select_from(LoginAttempt)
+        .where(LoginAttempt.email == email, LoginAttempt.created_at >= window_start)
+    ) or 0
+
+    if attempts_count >= MAX_LOGIN_ATTEMPTS:
+        oldest_attempt = session.scalar(
+            select(LoginAttempt.created_at)
+            .where(LoginAttempt.email == email, LoginAttempt.created_at >= window_start)
+            .order_by(LoginAttempt.created_at.asc())
+            .limit(1)
+        )
+        if oldest_attempt is not None:
+            remaining_seconds = (oldest_attempt + LOGIN_ATTEMPT_WINDOW - now).total_seconds()
+            minutes_left = max(1, math.ceil(remaining_seconds / 60))
+        else:
+            minutes_left = 15
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Слишком много попыток, попробуйте через {minutes_left} минут",
+        )
+
+    user = session.scalars(select(User).where(func.lower(User.email) == email)).first()
+
+    if not verify_password(user.password_hash if user else None, payload.password) or not (user and user.is_active):
+        session.add(LoginAttempt(email=email))
+        session.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный email или пароль")
 
     token = new_session_token()
@@ -64,7 +98,7 @@ def login(payload: LoginRequest, response: Response, session: SessionDep):
         AuthSession(
             token_hash=token_digest(token),
             user=user,
-            expires_at=datetime.now(timezone.utc) + SESSION_TTL,
+            expires_at=now + SESSION_TTL,
         )
     )
     session.commit()
@@ -79,6 +113,39 @@ def login(payload: LoginRequest, response: Response, session: SessionDep):
     )
 
     return user
+
+
+@router.post(
+    "/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **UNAUTHORIZED,
+        400: {"model": ErrorResponse, "description": "Старый пароль неверен"},
+    },
+    summary="Смена пароля",
+)
+def change_password(
+        payload: PasswordChangeRequest,
+        request: Request,
+        user: CurrentUser,
+        session: SessionDep,
+):
+    if not verify_password(user.password_hash, payload.old_password):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Старый пароль неверен")
+
+    user.password_hash = hash_password(payload.new_password)
+
+    current_token = request.cookies.get(SESSION_COOKIE, "")
+    current_token_hash = token_digest(current_token)
+
+    session.execute(
+        delete(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.token_hash != current_token_hash,
+            )
+    )
+    session.commit()
+
 
 @router.post(
     "/loguot",

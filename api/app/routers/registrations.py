@@ -6,17 +6,17 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import CurrentUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
-from app.models import Event, Registration, User
-from app.schemas import ErrorResponse, Participant, RegistrationRead
+from app.models import Event, Registration, Room, User
+from app.schemas import ErrorResponse, MyRegistrationRead, Participant, RegistrationRead
 
-router = APIRouter(prefix="/api/events/{event_id}/registrations", tags=["Записи"])
+router = APIRouter(tags=["Записи"])
 
 UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Не выполнен вход"}}
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "Мероприятие не найдено"}}
 
 
 @router.post(
-    "",
+    "/api/events/{event_id}/registrations",
     response_model=RegistrationRead,
     status_code=status.HTTP_201_CREATED,
     responses={
@@ -56,8 +56,67 @@ def register(event_id: int, user: CurrentUser, session: SessionDep):
     return registration
 
 
+@router.delete(
+    "/api/events/{event_id}/registrations/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **UNAUTHORIZED,
+        404: {"model": ErrorResponse, "description": "Активной записи нет"},
+        409: {"model": ErrorResponse, "description": "Мероприятие уже началось (BR-5)"},
+    },
+    summary="Отменить свою запись на мероприятие",
+)
+def cancel_my_registration(event_id: int, user: CurrentUser, session: SessionDep):
+    event = session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+
+    registration = session.scalars(
+        select(Registration).where(
+            Registration.event_id == event_id,
+            Registration.user_id == user.id,
+            Registration.status == "active",
+            )
+    ).first()
+
+    if registration is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена")
+
+    if event.starts_at <= datetime.now(timezone.utc):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Мероприятие уже началось")
+
+    registration.status = "cancelled"
+    session.commit()
+
+
 @router.get(
-    "",
+    "/api/me/registrations",
+    response_model=list[MyRegistrationRead],
+    responses=UNAUTHORIZED,
+    summary="Мои активные записи",
+)
+def list_my_registrations(user: CurrentUser, session: SessionDep):
+    rows = session.execute(
+        select(
+            Event.id.label("event_id"),
+            Event.title,
+            Event.starts_at,
+            Room.name.label("room"),
+        )
+        .join(Registration, Registration.event_id == Event.id)
+        .join(Room, Room.id == Event.room_id)
+        .where(
+            Registration.user_id == user.id,
+            Registration.status == "active",
+            )
+        .order_by(Event.starts_at.asc(), Event.id.asc())
+    ).mappings().all()
+
+    return rows
+
+
+@router.get(
+    "/api/events/{event_id}/registrations",
     response_model=list[Participant],
     responses={
         **UNAUTHORIZED,

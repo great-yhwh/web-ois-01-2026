@@ -1,0 +1,300 @@
+{
+  "info": {
+    "_postman_id": "8a32b2e1-4c56-4d89-9a12-hw05-password-test",
+    "name": "HW-05: Проверка смены пароля и сброса сессий",
+    "description": "Тест сценария смены пароля и аннулирование остальных сессий пользователя",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "email",
+      "value": "anna@web-ois.local"
+    },
+    {
+      "key": "initial_password",
+      "value": "webois-demo"
+    },
+    {
+      "key": "new_password",
+      "value": "new-secure-password-15chars"
+    },
+    {
+      "key": "session_token_1",
+      "value": ""
+    },
+    {
+      "key": "session_token_2",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Логин в Окне 1 (Session 1)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Status code is 201\", function () {",
+              "    pm.response.to.have.status(201);",
+              "});",
+              "",
+              "const setCookie = pm.response.headers.get('set-cookie');",
+              "pm.test(\"Cookie session получена для Окна 1\", function () {",
+              "    pm.expect(setCookie).to.include('session=');",
+              "});",
+              "",
+              "if (setCookie) {",
+              "    const match = setCookie.match(/session=([^;]+)/);",
+              "    if (match) {",
+              "        pm.collectionVariables.set('session_token_1', match[1]);",
+              "        console.log('Token 1:', match[1]);",
+              "    }",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"email\": \"{{email}}\",\n    \"password\": \"{{initial_password}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/login",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "login"]
+        }
+      }
+    },
+    {
+      "name": "Логин в Окне 2",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Status code is 201\", function () {",
+              "    pm.response.to.have.status(201);",
+              "});",
+              "",
+              "const setCookie = pm.response.headers.get('set-cookie');",
+              "pm.test(\"Cookie session получена для Окна 2\", function () {",
+              "    pm.expect(setCookie).to.include('session=');",
+              "});",
+              "",
+              "if (setCookie) {",
+              "    const match = setCookie.match(/session=([^;]+)/);",
+              "    if (match) {",
+              "        pm.collectionVariables.set('session_token_2', match[1]);",
+              "        console.log('Token 2:', match[1]);",
+              "    }",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"email\": \"{{email}}\",\n    \"password\": \"{{initial_password}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/login",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "login"]
+        }
+      }
+    },
+    {
+      "name": "Проверка Окна 2 ДО смены пароля",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Окно 2 успешно авторизовано до смены пароля (200 OK)\", function () {",
+              "    pm.response.to.have.status(200);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.email).to.eql(pm.collectionVariables.get('email'));",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Cookie",
+            "value": "session={{session_token_2}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/me",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "me"]
+        }
+      }
+    },
+    {
+      "name": "Смена пароля в Окне 1",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Пароль успешно изменен (204 No Content)\", function () {",
+              "    pm.response.to.have.status(204);",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Cookie",
+            "value": "session={{session_token_1}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"old_password\": \"{{initial_password}}\",\n    \"new_password\": \"{{new_password}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/password",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "password"]
+        }
+      }
+    },
+    {
+      "name": "Проверка Окна 1 ПОСЛЕ смены пароля",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Окно 1 продолжает работать после смены пароля (200 OK)\", function () {",
+              "    pm.response.to.have.status(200);",
+              "    const json = pm.response.json();",
+              "    pm.expect(json.email).to.eql(pm.collectionVariables.get('email'));",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Cookie",
+            "value": "session={{session_token_1}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/auth/me",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "me"]
+        }
+      }
+    },
+    {
+      "name": "Проверка Окна 2 ПОСЛЕ смены пароля",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Сессия Окна 2 успешно (401 Unauthorized)\", function () {",
+              "    pm.response.to.have.status(401);",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Cookie",
+            "value": "session={{session_token_2}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/me/registrations",
+          "host": ["{{base_url}}"],
+          "path": ["api", "me", "registrations"]
+        }
+      }
+    },
+    {
+      "name": "Возврат пароля на исходный через Окно 1",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Пароль возвращен в исходное состояние (204 No Content)\", function () {",
+              "    pm.response.to.have.status(204);",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Cookie",
+            "value": "session={{session_token_1}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"old_password\": \"{{new_password}}\",\n    \"new_password\": \"{{initial_password}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/auth/password",
+          "host": ["{{base_url}}"],
+          "path": ["api", "auth", "password"]
+        }
+      }
+    }
+  ]
+}
