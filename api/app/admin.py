@@ -12,6 +12,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
+from app.live import notify_seats
 from app.models import AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 
@@ -108,17 +109,37 @@ class EventAdmin(ModelView, model=Event):
         Event.reject_reason: "Причина отклонения",
     }
 
+    async def after_model_change(self, data: dict, model: Event, is_created: bool, request: Request) -> None:
+        """Отправка SSE-уведомления при сохранении/редактировании формы мероприятия."""
+        with SessionLocal() as session:
+            notify_seats(session, model.id)
+            session.commit()
+
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
+        user_id = get_current_user_id(request)
         with SessionLocal() as session:
             for pk in pks:
                 event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
+                if event is None:
+                    continue
+
+                allowed = (
+                    event.status in ("pending", "published")
+                    if new_status == "cancelled"
+                    else event.status == "pending"
+                )
+
+                if allowed:
                     event.status = new_status
                     audit_log.info(
                         "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
+                        new_status,
+                        pk,
+                        user_id,
                     )
+                    notify_seats(session, event.id)
+
             session.commit()
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
@@ -129,6 +150,10 @@ class EventAdmin(ModelView, model=Event):
     @action(name="reject", label="Отклонить", confirmation_message="Отклонить выбранные мероприятия?")
     async def reject(self, request: Request) -> RedirectResponse:
         return await self._set_status(request, "rejected")
+
+    @action(name="cancel", label="Отменить", confirmation_message="Отменить выбранные мероприятия?")
+    async def cancel(self, request: Request) -> RedirectResponse:
+        return await self._set_status(request, "cancelled")
 
 
 class ClubAdmin(ModelView, model=Club):

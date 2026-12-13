@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const user = useUser()
+const connectionStatus = useLiveConnectionStatus()
 
 async function logout() {
   await $fetch('/bff/logout', { method: 'POST' }).catch(() => {})
@@ -11,8 +12,18 @@ async function logout() {
 <template>
   <header class="header">
     <div class="container header__inner">
-      <NuxtLink to="/" class="header__logo">WEB-ОИС</NuxtLink>
-      <span class="header__tagline">студенческая афиша</span>
+      <div style="display: flex; align-items: center; gap: 0.75rem;">
+        <NuxtLink to="/" class="header__logo">WEB-ОИС</NuxtLink>
+        <span class="header__tagline">студенческая афиша</span>
+        <span
+            class="header__indicator"
+            :class="{ 'header__indicator--connected': connectionStatus === 'connected' }"
+            :title="connectionStatus === 'connected' ? 'Подключено к потоку' : 'Переподключение…'"
+        >
+          {{ connectionStatus === 'connected' ? '● на связи' : '○ переподключаемся…' }}
+        </span>
+      </div>
+
       <nav class="header__nav">
         <template v-if="user">
           <NuxtLink v-if="user.role !== 'student'" to="/events/new">Создать</NuxtLink>
@@ -25,3 +36,17 @@ async function logout() {
     </div>
   </header>
 </template>
+
+<style scoped>
+.header__indicator {
+  font-size: 0.8125rem;
+  color: #9ca3af;
+  user-select: none;
+  transition: color 0.2s ease;
+  margin-left: 0.5rem;
+}
+
+.header__indicator--connected {
+  color: #10b981;
+}
+</style>

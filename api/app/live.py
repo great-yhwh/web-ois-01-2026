@@ -16,8 +16,20 @@ logger= logging.getLogger("app.live")
 LISTEN_DSN = make_url(DATABASE_URL).set(drivername="postgresql").render_as_string(hide_password=False)
 
 def notify_seats(session: Session, event_id: int) -> None:
-    free = session.scalar(select(FREE_SEATS).where(Event.id == event_id))
-    payload = json.dumps({"event_id": event_id, "free_seats": free})
+    event = session.get(Event, event_id)
+    if event is None:
+        return
+
+    if event.status in ("cancelled", "rejected"):
+        free = 0
+    else:
+        free = session.scalar(select(FREE_SEATS).where(Event.id == event_id)) or 0
+
+    payload = json.dumps({
+        "event_id": event_id,
+        "free_seats": max(0, free),
+        "status": event.status,
+    })
     session.execute(select(func.pg_notify(CHANNEL, payload)))
 
 def seats_snapshot(session: Session) -> list[dict]:
@@ -70,4 +82,44 @@ class SeatsHub:
                 logger.warning("live: нет соединения с базой (%s), повтор через 2 с", exc)
                 await asyncio.sleep(2)
 
+
+class ViewersHub:
+    """Учёт уникальных зрителей (вкладок) мероприятий в памяти процесса."""
+
+    def __init__(self) -> None:
+        self._events: dict[int, dict[str, set[asyncio.Queue[int]]]] = {}
+
+    def add(self, event_id: int, client_id: str) -> tuple[asyncio.Queue[int], int]:
+        queue: asyncio.Queue[int] = asyncio.Queue()
+        if event_id not in self._events:
+            self._events[event_id] = {}
+        if client_id not in self._events[event_id]:
+            self._events[event_id][client_id] = set()
+
+        self._events[event_id][client_id].add(queue)
+        count = len(self._events[event_id])
+        self._notify(event_id, count)
+        return queue, count
+
+    def remove(self, event_id: int, client_id: str, queue: asyncio.Queue[int]) -> None:
+        if event_id in self._events and client_id in self._events[event_id]:
+            self._events[event_id][client_id].discard(queue)
+            if not self._events[event_id][client_id]:
+                del self._events[event_id][client_id]
+            if not self._events[event_id]:
+                del self._events[event_id]
+
+        count = len(self._events.get(event_id, {}))
+        self._notify(event_id, count)
+
+    def _notify(self, event_id: int, count: int) -> None:
+        for client_queues in self._events.get(event_id, {}).values():
+            for q in list(client_queues):
+                try:
+                    q.put_nowait(count)
+                except Exception:
+                    pass
+
+
 hub = SeatsHub()
+viewers_hub = ViewersHub()
