@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -14,32 +14,46 @@ BATCH = 20
 MAX_ATTEMPTS = 5
 INTERVAL = 2.0
 
-def deliver_pending(session: Session, notifier: Notifier) -> int:
+def deliver_pending(session: Session, notifier: Notifier, *, skip_locked: bool = True) -> int:
     delivered = 0
-    for message in OutboxRepository(session).take_pending(BATCH, MAX_ATTEMPTS):
-        message.attempts += 1
+    repo = OutboxRepository(session)
+    for msg in repo.take_pending(limit=BATCH, max_attempts=MAX_ATTEMPTS, skip_locked=skip_locked):
         try:
-            notifier.send(message.id, message.recipient, message.subject, message.body)
-        except Exception as exc:
-            message.last_error = f"{type(exc).__name__}: {exc}"[:500]
-            logger.warning("Не доставлено сообщение %s (попытка %s): %s", message.id, message.attempts, exc,
-                           extra={"action": "notify_failed", "message_id": message.id})
-        else:
-            message.sent_at = datetime.now(timezone.utc)
+            notifier.send(recipient=msg.recipient, subject=msg.subject, body=msg.body)
+            msg.sent_at = datetime.now(timezone.utc)
+            msg.last_error = None
             delivered += 1
+        except Exception as exc:
+            msg.attempts += 1
+            msg.last_error = str(exc)
+            logger.warning("Ошибка отправки сообщения %s: %s", msg.id, exc)
     session.commit()
     return delivered
 
-def deliver_once(notifier: Notifier) -> int:
+async def deliver_once(notifier: Notifier) -> int:
     with SessionLocal() as session:
         return deliver_pending(session, notifier)
 
 
-async def run_outbox(notifier: Notifier) -> None:
+async def run_outbox(notifier: Notifier, *, interval: float = INTERVAL) -> None:
     while True:
         try:
-            await asyncio.to_thread(deliver_once, notifier)
-        except Exception:
-            logger.exception("Сбой цикла доставки, повтор через %s с", INTERVAL)
-        await asyncio.sleep(INTERVAL)
+            await deliver_once(notifier)
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.exception("Ошибка цикла outbox: %s", exc)
+        await asyncio.sleep(interval)
 
+
+def purge_delivered(session: Session, older_than_days: int = 30) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
+    repo = OutboxRepository(session)
+    count = repo.purge_delivered(cutoff)
+    session.commit()
+    return count
+
+
+def get_outbox_stats(session: Session, max_attempts: int = MAX_ATTEMPTS) -> dict:
+    repo = OutboxRepository(session)
+    return repo.stats(max_attempts=max_attempts)

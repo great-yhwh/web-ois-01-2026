@@ -1,10 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, func
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload, with_expression
 
-from app.models import Club, Room, Registration, Event, User, OutboxMessage, FREE_SEATS
+from app.models import FREE_SEATS, Club, Event, OutboxMessage, Registration, Room, User
 
 FOR_READ = (
     selectinload(Event.club),
@@ -12,6 +12,7 @@ FOR_READ = (
     with_expression(Event.free_seats, FREE_SEATS)
 )
 ACTIVE = ("pending", "published")
+
 
 class CatalogRepository:
     def __init__(self, session: Session) -> None:
@@ -22,6 +23,7 @@ class CatalogRepository:
 
     def room(self, room_id: int) -> Room | None:
         return self.session.get(Room, room_id)
+
 
 class EventRepository:
     def __init__(self, session: Session) -> None:
@@ -73,6 +75,7 @@ class EventRepository:
     def delete(self, event: Event) -> None:
         self.session.delete(event)
 
+
 class RegistrationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -83,7 +86,7 @@ class RegistrationRepository:
         )
 
     def count_active(self, event_id: int) -> int:
-        return self.session.scalar(self._active(event_id))
+        return self.session.scalar(self._active(event_id)) or 0
 
     def is_registered(self, event_id: int, user_id: int) -> bool:
         return bool(self.session.scalar(self._active(event_id).where(Registration.user_id == user_id)))
@@ -119,6 +122,7 @@ class RegistrationRepository:
     def add(self, registration: Registration) -> None:
         self.session.add(registration)
 
+
 class OutboxRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -126,13 +130,68 @@ class OutboxRepository:
     def add(self, *, kind: str, recipient: str, subject: str, body: str) -> None:
         self.session.add(OutboxMessage(kind=kind, recipient=recipient, subject=subject, body=body))
 
-    def take_pending(self, limit: int, max_attempts: int) -> list[OutboxMessage]:
-        return list(
-            self.session.scalars(
-                select(OutboxMessage)
-                .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts < max_attempts)
-                .order_by(OutboxMessage.id)
-                .limit(limit)
-                .with_for_update(skip_locked=True)
-            )
+    def take_pending(self, limit: int, max_attempts: int, *, skip_locked: bool = True) -> list[OutboxMessage]:
+        query = (
+            select(OutboxMessage)
+            .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts < max_attempts)
+            .order_by(OutboxMessage.id)
+            .limit(limit)
         )
+        if skip_locked:
+            query = query.with_for_update(skip_locked=True)
+        else:
+            query = query.with_for_update()
+        return list(self.session.scalars(query))
+
+    def exists(self, *, kind: str, subject: str | None = None, recipient: str | None = None) -> bool:
+        query = select(func.count()).select_from(OutboxMessage).where(OutboxMessage.kind == kind)
+        if subject is not None:
+            query = query.where(OutboxMessage.subject == subject)
+        if recipient is not None:
+            query = query.where(OutboxMessage.recipient == recipient)
+        return bool(self.session.scalar(query))
+
+    def purge_delivered(self, before: datetime) -> int:
+        result = self.session.execute(
+            delete(OutboxMessage).where(
+                OutboxMessage.sent_at.is_not(None),
+                OutboxMessage.sent_at < before,
+                )
+        )
+        return result.rowcount or 0
+
+    def stats(self, max_attempts: int = 5) -> dict:
+        now = datetime.now(timezone.utc)
+        waiting = (
+                self.session.scalar(
+                    select(func.count())
+                    .select_from(OutboxMessage)
+                    .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts < max_attempts)
+                )
+                or 0
+        )
+        failed = (
+                self.session.scalar(
+                    select(func.count())
+                    .select_from(OutboxMessage)
+                    .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts >= max_attempts)
+                )
+                or 0
+        )
+        oldest_pending = self.session.scalar(
+            select(OutboxMessage.created_at)
+            .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts < max_attempts)
+            .order_by(OutboxMessage.created_at.asc())
+            .limit(1)
+        )
+        oldest_age = None
+        if oldest_pending is not None:
+            if oldest_pending.tzinfo is None:
+                oldest_pending = oldest_pending.replace(tzinfo=timezone.utc)
+            oldest_age = (now - oldest_pending).total_seconds()
+
+        return {
+            "waiting": waiting,
+            "failed": failed,
+            "oldest_pending_age_seconds": oldest_age,
+        }

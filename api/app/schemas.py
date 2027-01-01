@@ -77,6 +77,7 @@ class Participant(BaseModel):
     email: str
     created_at: AwareDatetime
 
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -86,6 +87,7 @@ class UserRead(BaseModel):
     role: str
     clubs: list[Club] = Field(description="Клубы, которые ведёт организатор; у студента — пусто")
 
+
 class MyRegistration(BaseModel):
     registration_id: int
     event_id: int
@@ -94,6 +96,7 @@ class MyRegistration(BaseModel):
     ends_at: AwareDatetime
     club: Club
     room: Room
+
 
 class RegisterRequest(BaseModel):
     email: EmailStr = Field(examples=["new.student@tsu.ru"])
@@ -108,3 +111,11 @@ class LoginRequest(BaseModel):
 
 class ErrorResponse(BaseModel):
     detail: str = Field(examples=["Мероприятие не найдено"])
+
+
+class OutboxStats(BaseModel):
+    waiting: int = Field(description="Количество сообщений, ожидающих отправки")
+    failed: int = Field(description="Количество сообщений, исчерпавших лимит попыток")
+    oldest_pending_age_seconds: float | None = Field(
+        default=None, description="Возраст самого старого ожидающего сообщения в секундах"
+    )

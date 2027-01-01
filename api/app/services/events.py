@@ -4,15 +4,16 @@ from datetime import date, datetime, time, timedelta, timezone
 from pydantic import ValidationError
 
 from app.auth import can_manage, ensure_can_manage
-from app.domain_events import SeatsChanged, EventRescheduled
-from app.errors import NotFound, Conflict, Invalid
-from app.models import Event, User, Club
+from app.domain_events import EventCancelled, EventRescheduled, SeatsChanged
+from app.errors import Conflict, Invalid, NotFound
+from app.models import Club, Event, User
 from app.schemas import EventCreate
 from app.uow import UnitOfWork
 
 logger = logging.getLogger("app.events")
 
 TOMSK = timezone(timedelta(hours=7))
+
 
 class EventService:
     def __init__(self, uow: UnitOfWork) -> None:
@@ -81,6 +82,25 @@ class EventService:
         if event.capacity != before[2]:
             self.uow.record(SeatsChanged(event_id))
         self.uow.commit()
+        return self.uow.events.get_for_read(event_id)
+
+    def cancel(self, user: User, event_id: int) -> Event:
+        event = self._get_managed(user, event_id)
+        if event.status not in ("pending", "published"):
+            raise Conflict("Мероприятие уже отменено или отклонено")
+        if event.starts_at <= datetime.now(timezone.utc):
+            raise Conflict("Мероприятие уже началось — отменить нельзя")
+
+        event.status = "cancelled"
+        self.uow.record(EventCancelled(event_id))
+        self.uow.record(SeatsChanged(event_id))
+        self.uow.commit()
+        logger.info(
+            "Отменено мероприятие %s «%s»",
+            event.id,
+            event.title,
+            extra={"action": "event_cancelled", "event_id": event.id, "user_id": user.id},
+        )
         return self.uow.events.get_for_read(event_id)
 
     def delete(self, user: User, event_id: int) -> None:

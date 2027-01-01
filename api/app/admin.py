@@ -11,7 +11,8 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
-from app.models import AuthSession, Club, Event, Registration, Room, User, OutboxMessage
+from app.domain_events import EventRescheduled
+from app.models import AuthSession, Club, Event, OutboxMessage, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 from app.services.events import EventService
 from app.settings import settings
@@ -111,14 +112,36 @@ class EventAdmin(ModelView, model=Event):
 
     async def on_model_change(self, data: dict, model: Event, is_created: bool, request: Request) -> None:
         fields = {
-            "club_id": int(data["club"]),
-            "room_id": int(data["room"]),
+            "club_id": data["club"].id if hasattr(data["club"], "id") else int(data["club"]),
+            "room_id": data["room"].id if hasattr(data["room"], "id") else int(data["room"]),
             "starts_at": data["starts_at"],
             "ends_at": data["ends_at"],
             "capacity": data["capacity"],
         }
         with SessionLocal() as session:
             EventService(UnitOfWork(session)).check_rules(fields, event_id=None if is_created else model.id)
+
+        if not is_created:
+            if (model.starts_at, model.ends_at) != (data["starts_at"], data["ends_at"]):
+                request.state.event_rescheduled = {
+                    "event_id": model.id,
+                    "starts_at": data["starts_at"],
+                    "ends_at": data["ends_at"],
+                }
+
+    async def after_model_change(self, data: dict, model: Event, is_created: bool, request: Request) -> None:
+        rescheduled = getattr(request.state, "event_rescheduled", None)
+        if rescheduled is not None:
+            with SessionLocal() as session:
+                uow = UnitOfWork(session)
+                uow.record(
+                    EventRescheduled(
+                        event_id=rescheduled["event_id"],
+                        new_starts_at=rescheduled["starts_at"],
+                        new_ends_at=rescheduled["ends_at"],
+                    )
+                )
+                uow.commit()
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
@@ -180,6 +203,7 @@ class RegistrationAdmin(ModelView, model=Registration):
     can_edit = False
     column_list = [Registration.id, Registration.event, Registration.user, Registration.status, Registration.created_at]
 
+
 class OutboxAdmin(ModelView, model=OutboxMessage):
     name = "Исходящее"
     name_plural = "Исходящие"
@@ -190,6 +214,7 @@ class OutboxAdmin(ModelView, model=OutboxMessage):
                    OutboxMessage.attempts, OutboxMessage.sent_at, OutboxMessage.last_error]
     column_default_sort = [(OutboxMessage.id, True)]
 
+
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(
         app,
@@ -198,6 +223,6 @@ def setup_admin(app: FastAPI) -> Admin:
         authentication_backend=AdminAuth(secret_key=SECRET_KEY),
         audit_backend=LoggingAuditBackend(),
     )
-    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin):
+    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin, OutboxAdmin):
         admin.add_view(view)
     return admin

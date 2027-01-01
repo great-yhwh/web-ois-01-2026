@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 
 from app.live import hub
 from app.logs import RequestLogMiddleware, setup_logging
-from app.routers import auth, registrations, catalog, events, me, system, live
+from app.routers import auth, registrations, catalog, events, me, system, live, admin
 from app.admin import setup_admin
 from app.settings import settings
 from app.errors import Conflict, DomainError, Forbidden, Invalid, NotFound
@@ -29,11 +29,13 @@ TAGS = [
     {"name": "Реальное время", "description": "Потоки Server-Sent Events."},
     {"name": "Справочники", "description": "Клубы и аудитории."},
     {"name": "Служебное", "description": "Проверка, что сервис жив."},
+    {"name": "Администрирование", "description": "Служебные эндпоинты для администраторов."},
 ]
 
-async def domain_error(requset: Request, exc: DomainError) -> JSONResponse:
+async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
     code = next(code for kind, code in HTTP_STATUS.items() if isinstance(exc, kind))
     return JSONResponse({ "detail": exc.detail }, status_code=code)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -41,6 +43,7 @@ async def lifespan(app: FastAPI):
     yield
     for task in tasks:
         task.cancel()
+
 
 app = FastAPI(
     lifespan=lifespan,
@@ -50,6 +53,7 @@ app = FastAPI(
     openapi_tags=TAGS,
 )
 
+app.add_exception_handler(DomainError, domain_error)
 app.add_middleware(RequestLogMiddleware)
 
 app.include_router(system.router)
@@ -59,5 +63,6 @@ app.include_router(auth.router)
 app.include_router(registrations.router)
 app.include_router(me.router)
 app.include_router(live.router)
+app.include_router(admin.router)
 
 setup_admin(app)
