@@ -3,10 +3,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.admin import setup_admin
 from app.live import hub
 from app.logs import RequestLogMiddleware, setup_logging
-from app.routers import auth, registrations, catalog, events, me, system, live
-from app.admin import setup_admin
+from app.routers import auth, catalog, events, live, me, registrations, system
 from app.settings import settings
 
 setup_logging(settings)
@@ -20,11 +20,13 @@ TAGS = [
     {"name": "Служебное", "description": "Проверка, что сервис жив."},
 ]
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     listener = asyncio.create_task(hub.listen())
     yield
     listener.cancel()
+
 
 app = FastAPI(
     lifespan=lifespan,

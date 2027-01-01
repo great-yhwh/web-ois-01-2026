@@ -54,9 +54,6 @@ db-seed:
 db-drop:
 	docker compose exec db psql -U webois -d webois -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
 
-db-seed:
-	docker compose exec api python -m app.seed
-
 db-reset: db-drop migrate db-seed
 
 # TESTS
@@ -82,3 +79,9 @@ web-sync:
 
 web-lock:
 	docker compose run --rm --no-deps web npm install --package-lock-only
+
+test-fast:
+	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api pytest -m "not slow" $(a)
+
+cov:
+	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api pytest --cov=app --cov-report=term-missing $(a)

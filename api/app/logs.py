@@ -15,7 +15,8 @@ _STANDARD = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "reque
 
 class RequestIdFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_var.get()
+        if not hasattr(record, "request_id") or record.request_id == "-":
+            record.request_id = request_id_var.get()
         return True
 
 
@@ -25,7 +26,7 @@ class JsonFormatter(logging.Formatter):
             "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
             "level": record.levelname,
             "logger": record.name,
-            "request_id": record.request_id,
+            "request_id": getattr(record, "request_id", request_id_var.get()),
             "message": record.getMessage(),
         }
         data |= {key: value for key, value in vars(record).items() if key not in _STANDARD}
@@ -55,6 +56,7 @@ def setup_logging(settings: Settings) -> None:
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 access_log = logging.getLogger("app.access")
+error_log = logging.getLogger("app.errors")
 
 
 class RequestLogMiddleware:
@@ -70,9 +72,12 @@ class RequestLogMiddleware:
         request_id = incoming if _SAFE_ID.match(incoming) else uuid4().hex[:12]
         token = request_id_var.set(request_id)
         started = perf_counter()
+        response_started = False
 
         async def send_with_id(message):
+            nonlocal response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 message["headers"] = [*message.get("headers", []), (b"x-request-id", request_id.encode())]
                 access_log.info(
                     "%s %s → %s за %d мс",
@@ -83,10 +88,34 @@ class RequestLogMiddleware:
                         "status": message["status"],
                         "duration_ms": round((perf_counter() - started) * 1000, 1),
                     },
-                )
+                                                                       )
             await send(message)
 
         try:
             await self.app(scope, receive, send_with_id)
+        except Exception as exc:
+            error_log.error(
+                "Необработанное исключение при обработке запроса %s %s: %s",
+                scope["method"],
+                scope["path"],
+                exc,
+                exc_info=True,
+                extra={"request_id": request_id},
+            )
+            if not response_started:
+                body = json.dumps({"detail": "Внутренняя ошибка сервера"}).encode("utf-8")
+                await send({
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("latin-1")),
+                        (b"x-request-id", request_id.encode("latin-1")),
+                    ],
+                })
+                await send({
+                    "type": "http.response.body",
+                    "body": body,
+                })
         finally:
             request_id_var.reset(token)
