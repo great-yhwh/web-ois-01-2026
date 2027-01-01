@@ -6,15 +6,18 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import CurrentUser
 from app.schemas import ErrorResponse, UserRead, RegisterRequest, LoginRequest
-from app.db import SessionDep, violated_constraint
+from app.db import SessionDep
 from app.models import User, AuthSession
 from app.security import (
-    hash_password,
     verify_password,
     new_session_token,
     token_digest,
     SESSION_TTL, SESSION_COOKIE, COOKIE_SECURE
 )
+from app.uow import UnitOfWork
+from app.errors import Conflict
+from app.services.users import UserService
+
 
 router = APIRouter(prefix="/api/auth", tags=["Вход"])
 
@@ -28,20 +31,11 @@ UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Не выполн�
     summary="Регистрация студента",
 )
 def register(payload: RegisterRequest, session: SessionDep):
-    user = User(
-        email=payload.email,
-        full_name=payload.full_name,
-        password_hash=hash_password(payload.password),
-    )
-    session.add(user)
+    service = UserService(UnitOfWork(session))
     try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        if violated_constraint(exc) == "users_email_key":
-            raise HTTPException(status.HTTP_409_CONFLICT, "Этот email уже зарегистрирован") from exc
-        raise
-    return user
+        return service.register(payload.email, payload.full_name, payload.password)
+    except Conflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 @router.post(
     "/login",

@@ -1,11 +1,12 @@
 import logging
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Callable
 
 from pydantic import ValidationError
 
 from app.auth import can_manage, ensure_can_manage
-from app.errors import NotFound, Conflict, Invalid
-from app.models import Event, User, Club
+from app.errors import Conflict, Invalid, NotFound
+from app.models import Club, Event, User
 from app.schemas import EventCreate
 from app.uow import UnitOfWork
 
@@ -13,9 +14,15 @@ logger = logging.getLogger("app.events")
 
 TOMSK = timezone(timedelta(hours=7))
 
+
 class EventService:
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(
+            self,
+            uow: UnitOfWork,
+            now: Callable[[], datetime] | None = None,
+    ) -> None:
         self.uow = uow
+        self.now = now or (lambda: datetime.now(timezone.utc))
 
     def list_published(
             self, *, club_id: int | None, date_from: date | None, date_to: date | None, page: int, size: int
@@ -81,6 +88,31 @@ class EventService:
         event = self._get_managed(user, event_id)
         self.uow.events.delete(event)
         self.uow.commit()
+
+    def moderate(self, event_id: int, new_status: str) -> Event:
+        """Перевод мероприятия из pending в published или rejected (BR-11)."""
+        if new_status not in ("published", "rejected"):
+            raise Conflict(f"Недопустимый статус модерации: '{new_status}'")
+
+        event = self.uow.events.get(event_id)
+        if event is None:
+            raise NotFound("Мероприятие не найдено")
+
+        if event.status != "pending":
+            raise Conflict(f"Нельзя промодерировать мероприятие со статусом '{event.status}'")
+
+        if new_status == "published" and event.starts_at <= self.now():
+            raise Conflict("Нельзя опубликовать мероприятие, которое уже началось")
+
+        event.status = new_status
+        self.uow.commit()
+        logger.info(
+            "Мероприятие %s промодерировано: %s",
+            event.id,
+            new_status,
+            extra={"action": "event_moderated", "event_id": event.id, "status": new_status},
+        )
+        return event
 
     def _get_managed(self, user: User, event_id: int) -> Event:
         event = self.uow.events.get(event_id)

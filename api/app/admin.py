@@ -122,16 +122,27 @@ class EventAdmin(ModelView, model=Event):
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
+        user_id = get_current_user_id(request)
         with SessionLocal() as session:
+            service = EventService(UnitOfWork(session))
             for pk in pks:
-                event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
-                    event.status = new_status
+                try:
+                    service.moderate(int(pk), new_status)
                     audit_log.info(
                         "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
+                        new_status,
+                        pk,
+                        user_id,
                     )
-            session.commit()
+                except Exception as exc:
+                    audit_log.warning(
+                        "audit action=%s_failed identity=event pk=%s user_id=%s error=%s",
+                        new_status,
+                        pk,
+                        user_id,
+                        exc,
+                    )
+                    continue
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
